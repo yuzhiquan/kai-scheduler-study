@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="从“调度单元”出发，拆解 KAI Scheduler 的组件分工、Session + Action + Plugin 架构、Statement 事务、层级队列与回收抢占；补齐 GPU 共享、拓扑感知、动手实战与 Pending 排障。">
+<title>KAI Scheduler 深度指南：从调度周期到公平共享｜小胖鱼@Think</title>
+<style>
+:root{
+  --primary:#2563eb; --primary-d:#1e40af; --primary-l:#dbeafe;
+  --ink:#1e293b; --ink-soft:#475569; --muted:#94a3b8;
+  --bg:#f1f5f9; --card:#ffffff; --line:#e2e8f0;
+  --accent:#0ea5e9; --shadow:0 10px 30px rgba(15,23,42,.08);
+  --code-bg:#0f172a; --radius:14px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  line-height:1.85;font-size:16px;-webkit-font-smoothing:antialiased}
+
+/* ===== Top bar ===== */
+.topbar{background:#0f172a;color:#e2e8f0;font-size:14px}
+.topbar-inner{max-width:1240px;margin:0 auto;padding:12px 24px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.topbar a{color:#93c5fd;text-decoration:none}
+.topbar a:hover{color:#fff;text-decoration:underline}
+.topbar .brand{font-weight:700;color:#fff}
+
+/* ===== Hero ===== */
+.hero{background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 55%,#0ea5e9 100%);
+  color:#fff;padding:64px 24px 120px;position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;inset:0;
+  background:radial-gradient(circle at 85% 20%,rgba(255,255,255,.18),transparent 45%),
+             radial-gradient(circle at 15% 80%,rgba(255,255,255,.12),transparent 40%)}
+.hero-inner{max-width:960px;margin:0 auto;position:relative;z-index:1}
+.hero .kicker{display:inline-block;font-size:13px;letter-spacing:2px;font-weight:600;
+  background:rgba(255,255,255,.16);padding:6px 14px;border-radius:999px;margin-bottom:20px}
+.hero h1{font-size:clamp(28px,4.5vw,46px);line-height:1.25;margin:0 0 18px;font-weight:800;letter-spacing:.5px}
+.hero p{font-size:clamp(15px,2vw,18px);opacity:.92;max-width:760px;margin:0 0 26px}
+.badges{display:flex;flex-wrap:wrap;gap:10px}
+.badge{background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.25);
+  padding:6px 13px;border-radius:8px;font-size:13px;backdrop-filter:blur(4px)}
+
+/* ===== Layout ===== */
+.wrap{max-width:1240px;margin:-70px auto 60px;padding:0 24px;position:relative;z-index:2;
+  display:grid;grid-template-columns:270px minmax(0,1fr);gap:28px;align-items:start}
+
+/* ===== TOC ===== */
+aside.toc{position:sticky;top:24px;background:var(--card);border-radius:var(--radius);
+  box-shadow:var(--shadow);padding:22px 18px;max-height:calc(100vh - 48px);overflow-y:auto}
+.toc h3{margin:0 0 14px;font-size:15px;color:var(--primary-d);display:flex;align-items:center;gap:8px}
+.toc h3::before{content:"";width:4px;height:16px;background:var(--primary);border-radius:2px}
+.toc-list,.toc-sub{list-style:none;margin:0;padding:0}
+.toc-sub{padding-left:12px;border-left:1px solid var(--line);margin:2px 0 6px 8px}
+.toc a{display:block;color:var(--ink-soft);text-decoration:none;font-size:13.5px;
+  padding:6px 10px;border-radius:7px;line-height:1.5;transition:.18s}
+.toc a:hover{background:var(--primary-l);color:var(--primary-d)}
+.toc .toc-l2>a{font-weight:600;color:var(--ink)}
+.toc a.active{background:var(--primary);color:#fff}
+.toc-list::-webkit-scrollbar{width:5px}
+.toc-list::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:5px}
+
+/* ===== Article ===== */
+article{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);
+  padding:42px clamp(22px,4vw,56px);min-width:0}
+article h1,article h2,article h3,article h4{color:var(--ink);scroll-margin-top:24px;line-height:1.35}
+article h2{font-size:24px;margin:44px 0 16px;padding:0 0 12px;border-bottom:2px solid var(--line);font-weight:800}
+article h2::before{content:"";display:inline-block;width:8px;height:8px;background:var(--primary);
+  border-radius:2px;margin-right:11px;vertical-align:middle}
+article h3{font-size:19px;margin:28px 0 12px;font-weight:700;color:var(--primary-d)}
+article p{margin:14px 0}
+article strong{color:var(--primary-d);font-weight:700}
+article a{color:var(--primary);text-decoration:none;border-bottom:1px dashed var(--primary)}
+blockquote{margin:18px 0;padding:14px 20px;background:var(--primary-l);
+  border-left:4px solid var(--primary);border-radius:0 10px 10px 0;color:var(--ink-soft)}
+blockquote p{margin:0}
+.callout{margin:20px 0;padding:16px 20px;background:#f0fdf4;border-left:4px solid #16a34a;
+  border-radius:0 10px 10px 0;color:#14532d;font-size:14.5px}
+.callout.warn{background:#fffbeb;border-left-color:#f59e0b;color:#78350f}
+.callout.tip{background:#eef2ff;border-left-color:#6366f1;color:#312e81}
+
+/* 表格 */
+table{width:100%;border-collapse:collapse;margin:20px 0;font-size:14.5px;
+  border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px var(--line)}
+thead th{background:linear-gradient(135deg,#1e40af,#2563eb);color:#fff;
+  text-align:left;padding:12px 14px;font-weight:600;white-space:nowrap}
+tbody td{padding:11px 14px;border-top:1px solid var(--line);vertical-align:top}
+tbody tr:nth-child(even){background:#f8fafc}
+tbody tr:hover{background:var(--primary-l)}
+
+/* 代码块 */
+pre{background:var(--code-bg);color:#e2e8f0;padding:18px 20px;border-radius:12px;
+  overflow-x:auto;font-size:13.5px;line-height:1.7;margin:18px 0;position:relative}
+pre code{font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,"Noto Sans Mono CJK SC",monospace}
+code{background:#f1f5f9;color:#db2777;padding:2px 6px;border-radius:5px;font-size:.9em;
+  font-family:"SFMono-Regular",Consolas,monospace}
+pre code{background:none;color:inherit;padding:0}
+
+/* 有序/无序列表 */
+article ol,article ul{padding-left:24px;margin:14px 0}
+article li{margin:7px 0}
+
+/* 图片 */
+figure.fig{margin:26px 0;text-align:center}
+figure.fig img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:12px;
+  box-shadow:var(--shadow);cursor:zoom-in;transition:transform .2s}
+figure.fig img:hover{transform:translateY(-3px)}
+figure.fig figcaption{font-size:13px;color:var(--muted);margin-top:10px}
+
+/* 回到顶部 */
+#toTop{position:fixed;right:26px;bottom:26px;width:46px;height:46px;border:none;
+  border-radius:50%;background:var(--primary);color:#fff;font-size:20px;cursor:pointer;
+  box-shadow:0 8px 20px rgba(37,99,235,.4);opacity:0;pointer-events:none;transition:.3s;z-index:50}
+#toTop.show{opacity:1;pointer-events:auto}
+#toTop:hover{background:var(--primary-d);transform:translateY(-3px)}
+
+/* Lightbox */
+#lightbox{position:fixed;inset:0;background:rgba(15,23,42,.9);display:none;
+  align-items:center;justify-content:center;z-index:100;padding:30px;cursor:zoom-out}
+#lightbox.show{display:flex}
+#lightbox img{max-width:96vw;max-height:92vh;border-radius:10px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+
+footer{text-align:center;color:var(--muted);font-size:13px;padding:30px 20px 50px}
+.pager{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:36px;padding-top:22px;border-top:1px solid var(--line)}
+.pager a{color:var(--primary);text-decoration:none;font-size:14px}
+
+@media(max-width:960px){
+  .wrap{grid-template-columns:1fr;margin-top:-50px}
+  aside.toc{position:static;max-height:none}
+  .toc-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px}
+  article{padding:28px 20px}
+  .hero{padding-bottom:90px}
+}
+
+/* 流程图 */
+.flow{margin:22px 0;display:flex;flex-direction:column;gap:6px}
+.node{border:1px solid #c7d2fe;background:#eef2ff;border-radius:11px;padding:12px 16px;font-size:14px;line-height:1.7}
+.node b{display:block;color:#1e40af}
+.node.cyan{background:#ecfeff;border-color:#a5f3fc}
+.node.green{background:#ecfdf5;border-color:#a7f3d0}
+.node.violet{background:#f5f3ff;border-color:#ddd6fe}
+.node.rose{background:#fff1f2;border-color:#fecdd3}
+.node.amber{background:#fffbeb;border-color:#fde68a}
+.arrow{text-align:center;color:var(--muted);font-size:13px;line-height:1.4}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<div class="topbar"><div class="topbar-inner">
+  <a class="brand" href="/">小胖鱼@Think</a><span>·</span>
+  <a href="/scheduler/">调度器系列</a>
+  <span style="margin-left:auto"><a href="/">博客首页</a></span>
+</div></div>
+
+<header class="hero"><div class="hero-inner">
+  <span class="kicker">KUBERNETES · GPU SCHEDULING · DEEP DIVE</span>
+  <h1>KAI Scheduler 深度指南<br>从调度周期到公平共享</h1>
+  <p>从“调度单元”出发，拆解 KAI Scheduler 的组件分工、Session + Action + Plugin 架构、Statement 事务、层级队列与回收抢占；补齐 GPU 共享、拓扑感知、动手实战与 Pending 排障。</p>
+  <div class="badges">
+    <span class="badge">📘 13 章正文</span>
+    <span class="badge">⏱️ 约 35 分钟</span>
+    <span class="badge">🎯 源码基线 bd46a3e1</span>
+  </div>
+</div></header>
+
+<div class="wrap">
+<aside class="toc">
+  <h3>目录导航</h3>
+  <ul class="toc-list">
+    <li class="toc-l2"><a href="#abstract">摘要</a></li>
+    <li class="toc-l2"><a href="#c0">0. 为什么需要 KAI：问题与对策</a></li>
+    <li class="toc-l2"><a href="#c1">1. 整体架构与组件分工</a></li>
+    <li class="toc-l2"><a href="#c2">2. 三层架构：Session + Action + Plugin</a></li>
+    <li class="toc-l2"><a href="#c3">3. 对象模型：从工作负载到调度单元</a></li>
+    <li class="toc-l2"><a href="#c4">4. Gang Scheduling 与 Statement 事务</a></li>
+    <li class="toc-l2"><a href="#c5">5. 队列、配额与公平份额</a></li>
+    <li class="toc-l2"><a href="#c6">6. 优先级、回收与抢占</a></li>
+    <li class="toc-l2"><a href="#c7">7. GPU 共享与拓扑感知</a></li>
+    <li class="toc-l2"><a href="#c8">8. 结果落地：BindRequest 与 binder</a></li>
+    <li class="toc-l2"><a href="#c9">9. 动手实战</a></li>
+    <li class="toc-l2"><a href="#c10">10. 生产实践：可观测与排障</a></li>
+    <li class="toc-l2"><a href="#c11">11. 面试题与自测</a></li>
+    <li class="toc-l2"><a href="#c12">12. 学习地图与总结</a></li>
+    <li class="toc-l2"><a href="#meta">元信息</a></li>
+  </ul>
+</aside>
+
+<article>
+<h2 id="abstract">摘要</h2>
+<p>KAI Scheduler 是面向 GPU / AI 负载的 Kubernetes 调度器，由 kube-batch 演进而来。它用<strong>独立的调度器</strong>接管标记了 <code>schedulerName: kai-scheduler</code> 的 Pod，在一个周期内对整个集群做快照，以 PodGroup 为单位决策，同时解决 gang、层级配额、回收抢占、拓扑感知与 GPU 共享。本文按“问题 → 架构 → 周期 → 资源治理 → 实战排障”的顺序展开。</p>
+<div class="callout tip"><strong>阅读约定</strong>：代码引用基于 <code>bd46a3e1</code>（v0.22.0 发布之后）。行号会变，请以函数名定位。</div>
+
+<h2 id="c0">0. 为什么需要 KAI：问题与对策</h2>
+<table>
+<thead><tr><th>问题</th><th>默认调度器的表现</th><th>KAI 的对策</th></tr></thead>
+<tbody>
+<tr><td>分布式训练部分启动</td><td>逐个 Pod 调度，可能互占资源后僵持</td><td>PodGroup + Statement 事务，全有或全无</td></tr>
+<tr><td>多团队抢 GPU</td><td>ResourceQuota 只做硬隔离</td><td>层级 Queue：保底配额 + 超额按优先级和权重分</td></tr>
+<tr><td>借出的资源要不回</td><td>只有基于 Pod 优先级的抢占</td><td>reclaim（跨队列）与 preempt（队列内）分开</td></tr>
+<tr><td>碎片化</td><td>不会主动搬迁</td><td>consolidation 动作</td></tr>
+<tr><td>一张卡只跑一个任务</td><td>扩展资源只能整数申请</td><td>GPU sharing（<code>gpu-fraction</code> / <code>gpu-memory</code>）</td></tr>
+</tbody>
+</table>
+<blockquote><p>一句话：默认调度器问的是“这个 Pod 放哪”，KAI 问的是“<strong>哪个队列的哪组任务现在该运行，为此要不要动别人</strong>”。</p></blockquote>
+
+<h2 id="c1">1. 整体架构与组件分工</h2>
+<p>组件之间不直接互调，全部通过 API 对象协作：<code>PodGroup</code>、<code>Queue</code>、<code>BindRequest</code>。</p>
+<table>
+<thead><tr><th>组件</th><th>代码</th><th>职责</th></tr></thead>
+<tbody>
+<tr><td>admission</td><td><code>pkg/admission</code></td><td>改写与校验 Pod、Queue</td></tr>
+<tr><td>podgrouper</td><td><code>pkg/podgrouper</code></td><td>按工作负载类型生成 PodGroup</td></tr>
+<tr><td>scheduler</td><td><code>pkg/scheduler</code></td><td>决定放哪、驱逐谁</td></tr>
+<tr><td>binder</td><td><code>pkg/binder</code></td><td>执行绑定，含 GPU 预留、卷、DRA</td></tr>
+<tr><td>queuecontroller / podgroupcontroller</td><td><code>pkg/queuecontroller</code>、<code>pkg/podgroupcontroller</code></td><td>维护 Queue、PodGroup 状态</td></tr>
+<tr><td>operator</td><td><code>pkg/operator</code></td><td>按 <code>Config</code> / <code>SchedulingShard</code> 部署各组件</td></tr>
+</tbody>
+</table>
+<div class="callout">API 类型在独立模块 <code>github.com/kai-scheduler/api</code>，本仓库引用它。想加字段时两边要一起改。</div>
+
+<h2 id="c2">2. 三层架构：Session + Action + Plugin</h2>
+<p>记住一句话：<strong>action 决定流程，plugin 决定策略，framework 连接两者。</strong></p>
+<pre><code>pkg/scheduler/
+├── scheduler.go    周期驱动
+├── cache/          informer、Snapshot、写回
+├── api/            PodInfo / PodGroupInfo / NodeInfo / QueueInfo
+├── framework/      Session、Statement、扩展点
+├── actions/        allocate / consolidation / reclaim / preempt / stalegangeviction
+└── plugins/        proportion、predicates、nodeplacement、topology ...</code></pre>
+<p>主循环默认每 <strong>1 秒</strong>一次（<code>--schedule-period</code>）：</p>
+<pre><code>ssn, _ := framework.OpenSession(s.cache, s.config, ...)   // 快照 + 插件注册回调
+defer framework.CloseSession(ssn)                          // 插件逆序关闭
+for _, action := range actions {
+    action.Execute(ssn)
+}</code></pre>
+
+<h3>2.1 插件接口与扩展点</h3>
+<p>插件只需实现 <code>Name</code>、<code>OnSessionOpen</code>、<code>OnSessionClose</code>。策略靠在 <code>OnSessionOpen</code> 里向 Session 注册回调（<code>framework/session_plugins.go</code>）：</p>
+<table>
+<thead><tr><th>类别</th><th>回调</th><th>决定什么</th></tr></thead>
+<tbody>
+<tr><td>排序</td><td><code>AddQueueOrderFn</code> / <code>AddJobOrderFn</code> / <code>AddTaskOrderFn</code></td><td>谁先处理</td></tr>
+<tr><td>过滤</td><td><code>AddPrePredicateFn</code> / <code>AddPredicateFn</code> / <code>AddSubsetNodesFn</code></td><td>哪些节点（节点组）可用</td></tr>
+<tr><td>打分</td><td><code>AddNodeOrderFn</code> / <code>AddGPUOrderFn</code></td><td>节点与 GPU 的优劣</td></tr>
+<tr><td>配额</td><td><code>AddIsJobOverCapacityFn</code></td><td>队列是否超限</td></tr>
+<tr><td>驱逐</td><td><code>AddReclaimVictimFilterFn</code> / <code>Add*ScenarioValidatorFn</code></td><td>能动谁、方案是否合法</td></tr>
+</tbody>
+</table>
+<p>插件在 <code>plugins/factory.go</code> 的 <code>InitDefaultPlugins</code> 注册。<strong>注册不等于启用</strong>：启用哪些由配置的 <code>tiers</code> 决定；operator 部署时这份配置由 <code>SchedulingShard</code> 生成。</p>
+
+<h3>2.2 五个 Action</h3>
+<table>
+<thead><tr><th>默认顺序</th><th>Action</th><th>做什么</th><th>扰动</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>allocate</td><td>用空闲资源放置 pending 任务</td><td>无</td></tr>
+<tr><td>2</td><td>consolidation</td><td>搬迁任务整理碎片，被搬的必须有去处</td><td>搬迁</td></tr>
+<tr><td>3</td><td>reclaim</td><td>跨队列要回超额资源</td><td>驱逐</td></tr>
+<tr><td>4</td><td>preempt</td><td>队列内高优先级抢低优先级</td><td>驱逐</td></tr>
+<tr><td>5</td><td>stalegangeviction</td><td>清理跌破 gang 下限且超过宽限期（默认 60s）的任务组</td><td>驱逐</td></tr>
+</tbody>
+</table>
+
+<h2 id="c3">3. 对象模型：从工作负载到调度单元</h2>
+<div class="flow">
+<div class="node cyan"><b>工作负载（Job / JobSet / PyTorchJob / RayCluster …）</b>用户提交的对象</div>
+<div class="arrow">▼ podgrouper 按顶层 owner 类型生成</div>
+<div class="node violet"><b>PodGroup（scheduling.run.ai/v2alpha2）</b>queue、priorityClassName、minMember 或 minSubGroup、subGroups、topologyConstraint</div>
+<div class="arrow">▼ 调度器快照中</div>
+<div class="node green"><b>PodGroupInfo → SubGroupSet → PodSet → PodInfo</b>层级任务树，allocate 按这棵树递归</div>
+</div>
+<table>
+<thead><tr><th>PodGroup 字段</th><th>含义</th></tr></thead>
+<tbody>
+<tr><td><code>minMember</code></td><td>至少要能同时启动的 Pod 数；0 表示没有 gang 要求</td></tr>
+<tr><td><code>minSubGroup</code></td><td>层级任务中至少要满足的直接子组数，与 <code>minMember</code> 互斥</td></tr>
+<tr><td><code>preemptibility</code></td><td><code>preemptible</code> / <code>non-preemptible</code> / <code>semi-preemptible</code>（Alpha）；不填按优先级推断</td></tr>
+<tr><td><code>preemptionDelay</code></td><td>至少 Pending 这么久才允许触发驱逐他人</td></tr>
+<tr><td><code>stalenessGracePeriod</code></td><td>跌破下限后的宽限时间</td></tr>
+</tbody>
+</table>
+<div class="callout warn"><strong>容易踩坑</strong>：普通 batch Job 的多个 Pod 默认<strong>分别调度</strong>。要 gang，需在 Job 上加注解 <code>kai.scheduler/batch-min-member</code>。</div>
+
+<h2 id="c4">4. Gang Scheduling 与 Statement 事务</h2>
+<p>KAI 的 gang 不是“先占座再等人齐”，而是<strong>在内存里试放，放不够就整笔撤销</strong>。</p>
+<table>
+<thead><tr><th>Statement 方法</th><th>作用</th></tr></thead>
+<tbody>
+<tr><td><code>Allocate</code></td><td>资源现在就有；只改 Session 内存</td></tr>
+<tr><td><code>Pipeline</code></td><td>资源要等别的 Pod 退出；先占住</td></tr>
+<tr><td><code>Evict</code></td><td>标记驱逐；只改内存</td></tr>
+<tr><td><code>Checkpoint</code> / <code>Rollback</code></td><td>部分回滚，换一组节点重试</td></tr>
+<tr><td><code>Commit</code> / <code>Discard</code></td><td>整笔生效或整笔撤销</td></tr>
+</tbody>
+</table>
+<p>allocate 的递归结构（<code>actions/common/allocate.go</code>）：</p>
+<pre><code>AllocateJob                 先查队列容量
+└─ allocateSubGroupSet      SubsetNodesFn 给出候选节点组，逐组试，失败 Rollback
+   └─ allocatePodSet
+      └─ allocateTasksOnNodeSet
+         └─ allocateTask    PrePredicate → 打分排序 → FittingNode → Allocate / Pipeline</code></pre>
+<p>一个任务组里只要有任务需要 pipeline，整组都会转成 pipeline（<code>ConvertAllAllocatedToPipelined</code>），避免一半先跑起来空等。</p>
+
+<h2 id="c5">5. 队列、配额与公平份额</h2>
+<p>只有<strong>叶子队列</strong>能提交任务，父队列负责分组。每种资源（CPU、内存、GPU）各有一组配置：</p>
+<table>
+<thead><tr><th>字段</th><th>含义</th><th>特殊值</th></tr></thead>
+<tbody>
+<tr><td><code>quota</code></td><td>保底（代码里叫 deserved）</td><td><code>-1</code> 不限；默认 <code>0</code></td></tr>
+<tr><td><code>limit</code></td><td>硬上限</td><td><code>-1</code> 不限；<strong><code>0</code> 或不填表示一点都不给</strong></td></tr>
+<tr><td><code>overQuotaWeight</code></td><td>同优先级内分超额资源的权重</td><td></td></tr>
+<tr><td><code>priority</code></td><td>分超额资源的档位，高者先分完</td><td></td></tr>
+</tbody>
+</table>
+<div class="callout warn"><strong>新手最常见的 Pending 原因</strong>：队列里漏写了某种资源或它的 <code>limit</code>，上限就是 0，任务以 <code>OverLimit</code> 停住。</div>
+
+<h3>5.1 分配算法（<code>pkg/fairshare/fairshare.go</code>）</h3>
+<ol>
+<li><strong>保底</strong>：每个队列先拿 <code>min(quota, min(request, limit))</code>。</li>
+<li><strong>超额</strong>：按 <code>priority</code> 从高到低逐档分，档内按权重分。</li>
+<li>需求已满足的队列退出，剩余的重新分。</li>
+<li>整数零头按余数大小、创建时间、ID 依次给一个单位。</li>
+</ol>
+<p><strong>手算一遍</strong>：10 张 GPU；A、B 各 quota 2、需求 8，权重 1 : 3。保底各 2，剩 6 按 1:3 分为 1.5 与 4.5；取整 1 和 4，零头 1 张给创建更早的队列。</p>
+<p>启用历史用量（time-based fairshare）时，权重按 <code>max(0, n + k·(n − usage))</code> 修正，用得多的队列降权。</p>
+
+<h3>5.2 队列排序</h3>
+<p><code>queue_order.go</code> 的 <code>GetQueueOrderResult</code> 逐条比较，分出胜负即返回：低于公平份额 → 低于保底 → 队列优先级高 → 主导资源占比小 → 创建早（中间还有若干兜底规则）。</p>
+
+<h2 id="c6">6. 优先级、回收与抢占</h2>
+<table>
+<thead><tr><th>PriorityClass</th><th>值</th><th>是否可抢占</th></tr></thead>
+<tbody>
+<tr><td><code>train</code>（默认）</td><td>50</td><td>是</td></tr>
+<tr><td><code>build-preemptible</code></td><td>75</td><td>是</td></tr>
+<tr><td><code>build</code></td><td>100</td><td>否</td></tr>
+<tr><td><code>inference</code></td><td>125</td><td>否</td></tr>
+</tbody>
+</table>
+<p>默认规则：优先级 ≥ 100 不可抢占，且<strong>只能用配额内资源</strong>。</p>
+<table>
+<thead><tr><th></th><th>preempt</th><th>reclaim</th></tr></thead>
+<tbody>
+<tr><td>范围</td><td>同一队列</td><td>不同队列</td></tr>
+<tr><td>依据</td><td>任务优先级（受害者必须严格更低）</td><td>公平份额与配额</td></tr>
+<tr><td>受害者</td><td>可抢占任务</td><td>超额队列中的可抢占任务</td></tr>
+</tbody>
+</table>
+<p>默认情况下，只用保底配额的队列不会被回收。开启 <code>proportion</code> 插件参数 <code>queuePriorityInQuotaReclaim</code> 后，更高优先级队列可在自身配额内回收低优先级队列的配额内资源。</p>
+
+<h3>6.1 场景模拟：驱逐谁才放得下</h3>
+<pre><code>JobSolver.SolveWithResult            actions/common/solvers/
+├─ searchMaxSolvableK     探测最多放下几个任务：倍增 1,2,4… 再二分
+└─ probeAtK(n)
+   └─ solvePartialJob     场景生成器给出“驱逐哪些任务”
+      └─ byPodSolver.solve
+         Checkpoint → 驱逐 → 模拟分配 → ScenarioValidator
+         失败则 Rollback，换下一个场景</code></pre>
+<p>失败场景按指纹去重；搜索有时间预算，避免一个大任务拖垮整个周期。</p>
+<h3>6.2 保护机制</h3>
+<ul>
+<li><strong>minruntime</strong>：队列设置 <code>preemptMinRuntime</code>、<code>reclaimMinRuntime</code>、<code>consolidationMinRuntime</code>，运行未满不动。</li>
+<li><strong>preemptionDelay</strong>：刚提交的任务先等一等，再去驱逐别人。</li>
+</ul>
+
+<h2 id="c7">7. GPU 共享与拓扑感知</h2>
+<h3>7.1 GPU 共享</h3>
+<table>
+<thead><tr><th>模式（<code>global.gpuSharingMode</code>）</th><th>显存隔离</th></tr></thead>
+<tbody>
+<tr><td><code>Disabled</code></td><td>拒绝分数卡请求</td></tr>
+<tr><td><code>NonMemoryEnforced</code>（默认）</td><td><strong>不强制</strong>，容器可能用超</td></tr>
+<tr><td><code>HamiCore</code></td><td>HAMi-core 做 CUDA 显存隔离</td></tr>
+<tr><td><code>NvFractions</code></td><td>gpu-fractioning 运行时路径</td></tr>
+</tbody>
+</table>
+<pre><code>metadata:
+  annotations:
+    gpu-fraction: "0.5"</code></pre>
+<div class="callout warn">KAI 目前不支持 NVIDIA device plugin 的 <code>replicas</code> 配置，请用上面的模式。</div>
+<h3>7.2 拓扑感知</h3>
+<pre><code>apiVersion: kai.scheduler/v1alpha1
+kind: Topology
+metadata:
+  name: cluster-topology
+spec:
+  levels:
+  - nodeLabel: cloud.provider.com/topology-block
+  - nodeLabel: cloud.provider.com/topology-rack
+  - nodeLabel: kubernetes.io/hostname</code></pre>
+<p>工作负载用注解声明 <code>kai.scheduler/topology</code>，配合 <code>topology-required-placement</code>（硬约束）或 <code>topology-preferred-placement</code>（软偏好，放不下向上层回退）。选域时倾向装箱到剩余较少的域。</p>
+
+<h2 id="c8">8. 结果落地：BindRequest 与 binder</h2>
+<p>调度器<strong>不直接绑定 Pod</strong>。提交链路是：</p>
+<pre><code>Statement.Commit → commitAllocate → Session.BindPod → SchedulerCache.Bind → createBindRequest</code></pre>
+<p>binder 收到 <code>BindRequest</code> 后：同步 GPU 预留 → 共享卡预留 → 插件 PreBind → 写入绑定信息 → 调 <code>pods/binding</code>（报错时直接读 API Server 确认是否已成功）→ PostBind。失败则 Rollback。慢操作与重试因此不会阻塞调度周期。</p>
+
+<h2 id="c9">9. 动手实战</h2>
+<pre><code># 本地 kind 环境（脚本面向 e2e，先看开头参数）
+./hack/setup-e2e-cluster.sh
+
+# 或安装发布版
+helm upgrade -i kai-scheduler oci://ghcr.io/kai-scheduler/kai-scheduler/kai-scheduler \
+  -n kai-scheduler --create-namespace --version &lt;VERSION&gt;
+
+kubectl apply -f docs/quickstart/default-queues.yaml
+kubectl apply -f docs/quickstart/pods/cpu-only-pod.yaml
+kubectl get pods,podgroups,bindrequests -w</code></pre>
+<p>进阶实验：建两个子队列各分一半 quota，A 先占满集群，再从 B 提交，观察 reclaim。没有 GPU 时用 CPU 资源做同样的事。</p>
+
+<h2 id="c10">10. 生产实践：可观测与排障</h2>
+<table>
+<thead><tr><th>现象</th><th>先查哪里</th></tr></thead>
+<tbody>
+<tr><td>没有 PodGroup</td><td><code>schedulerName</code>、队列标签、podgrouper 日志</td></tr>
+<tr><td>有 PodGroup、没有 BindRequest</td><td>PodGroup 事件与状态、队列 limit/quota、scheduler 日志</td></tr>
+<tr><td>有 BindRequest、没绑定</td><td>BindRequest 状态、binder 日志</td></tr>
+<tr><td>任务被驱逐</td><td>是 reclaim、preempt、consolidation 还是 stalegangeviction</td></tr>
+</tbody>
+</table>
+<p>常看的指标（见 <code>docs/metrics/METRICS.md</code>，实际导出名带 <code>--metrics-namespace</code> 前缀）：</p>
+<ul>
+<li><code>e2e_scheduling_latency_milliseconds</code>、<code>action_scheduling_latency_milliseconds</code>：周期与各 action 耗时</li>
+<li><code>queue_fair_share_gpu</code> 对比 <code>queue_allocated_gpus</code>：谁在超额</li>
+<li><code>pod_group_evicted_pods_total</code>：按 action 看驱逐</li>
+</ul>
+<div class="callout tip">大集群可用 <strong>SchedulingShard</strong> 按 <code>kai.scheduler/node-pool</code> 标签分片：每片独立调度、独立配额，彼此不抢占不回收。</div>
+
+<h2 id="c11">11. 面试题与自测</h2>
+<table>
+<thead><tr><th>问题</th><th>答题要点</th></tr></thead>
+<tbody>
+<tr><td>KAI 如何保证 gang？</td><td>周期内以 PodGroup 为单位，Statement 试放，不满足 Discard</td></tr>
+<tr><td>Allocate 和 Pipeline 的区别？</td><td>资源现在可用 vs 等待释放；后者不创建 BindRequest</td></tr>
+<tr><td>preempt 与 reclaim 的区别？</td><td>队列内按优先级 vs 队列间按公平份额</td></tr>
+<tr><td>为什么要单独的 binder？</td><td>绑定慢且易失败，异步化并独立重试</td></tr>
+<tr><td>队列优先级与任务优先级？</td><td>前者影响超额分配顺序，后者影响队列内顺序与抢占</td></tr>
+<tr><td>高优队列为什么没拿到更多资源？</td><td>队列优先级默认只影响超额部分；配额内资源受保护</td></tr>
+</tbody>
+</table>
+
+<h2 id="c12">12. 学习地图与总结</h2>
+<div class="cols">
+<div class="node cyan"><b>第一步 · 跑起来</b>quickstart、观察三类对象</div>
+<div class="node violet"><b>第二步 · 主流程</b>runOnce → allocate → Statement</div>
+<div class="node green"><b>第三步 · 公平</b>fairshare.go、queue_order.go</div>
+<div class="node rose"><b>第四步 · 驱逐</b>solvers/、reclaim、preempt</div>
+</div>
+<p>三条主线贯穿全程：<strong>以任务组为决策单位</strong>、<strong>内存事务后再落地</strong>、<strong>队列公平决定先后与去留</strong>。</p>
+
+<h2 id="meta">元信息</h2>
+<table>
+<tbody>
+<tr><td>目标读者</td><td>Kubernetes 平台与 AI 基础设施工程师</td></tr>
+<tr><td>前置知识</td><td>CRD、控制器、调度基础、GPU 资源模型</td></tr>
+<tr><td>源码基线</td><td><code>kai-scheduler/KAI-Scheduler@bd46a3e1</code></td></tr>
+<tr><td>参考</td><td>仓库 <code>docs/</code> 与 <code>pkg/</code> 源码</td></tr>
+</tbody>
+</table>
+
+<div class="pager">
+  <a href="/scheduler/">← 返回调度器系列目录</a> <a href="kai-scheduling-flow.html">下一篇：KAI Scheduler 完整调度流程图 →</a>
+</div>
+</article>
+</div>
+
+<button id="toTop" title="回到顶部">↑</button>
+<div id="lightbox"></div>
+<footer>© KAI Scheduler 深度指南 · 基于 KAI-Scheduler 源码与仓库文档整理 · 小胖鱼@Think · 调度器系列</footer>
+<script>
+var lbImg=document.createElement('img');
+lbImg.alt='preview';
+document.getElementById('lightbox').appendChild(lbImg);
+document.querySelectorAll('figure.fig img').forEach(function(img){
+  img.addEventListener('click',function(){
+    lbImg.src=this.src;
+    document.getElementById('lightbox').classList.add('show');
+  });
+});
+document.getElementById('lightbox').addEventListener('click',function(){this.classList.remove('show');});
+var toTop=document.getElementById('toTop');
+window.addEventListener('scroll',function(){toTop.classList.toggle('show',window.scrollY>400);});
+toTop.addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'});});
+// TOC active highlighting
+var links=document.querySelectorAll('.toc a');
+var sections=[];
+links.forEach(function(a){var el=document.querySelector(a.getAttribute('href')); if(el) sections.push({a:a,el:el});});
+window.addEventListener('scroll',function(){
+  var y=window.scrollY+120, cur=null;
+  sections.forEach(function(s){if(s.el.offsetTop<=y) cur=s.a;});
+  links.forEach(function(a){a.classList.remove('active');});
+  if(cur) cur.classList.add('active');
+});
+</script>
+</body>
+</html>

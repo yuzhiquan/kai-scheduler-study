@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="8 个阶段串起 admission、podgrouper、Cache 快照、Session、五大 Action、Statement 事务、BindRequest 与 binder，每一步标出对应的代码位置。">
+<title>KAI Scheduler 完整调度流程图：从 Job 提交到 Pod 绑定｜小胖鱼@Think</title>
+<style>
+:root{
+  --primary:#2563eb; --primary-d:#1e40af; --primary-l:#dbeafe;
+  --ink:#1e293b; --ink-soft:#475569; --muted:#94a3b8;
+  --bg:#f1f5f9; --card:#ffffff; --line:#e2e8f0;
+  --accent:#0ea5e9; --shadow:0 10px 30px rgba(15,23,42,.08);
+  --code-bg:#0f172a; --radius:14px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  line-height:1.85;font-size:16px;-webkit-font-smoothing:antialiased}
+
+/* ===== Top bar ===== */
+.topbar{background:#0f172a;color:#e2e8f0;font-size:14px}
+.topbar-inner{max-width:1240px;margin:0 auto;padding:12px 24px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.topbar a{color:#93c5fd;text-decoration:none}
+.topbar a:hover{color:#fff;text-decoration:underline}
+.topbar .brand{font-weight:700;color:#fff}
+
+/* ===== Hero ===== */
+.hero{background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 55%,#0ea5e9 100%);
+  color:#fff;padding:64px 24px 120px;position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;inset:0;
+  background:radial-gradient(circle at 85% 20%,rgba(255,255,255,.18),transparent 45%),
+             radial-gradient(circle at 15% 80%,rgba(255,255,255,.12),transparent 40%)}
+.hero-inner{max-width:960px;margin:0 auto;position:relative;z-index:1}
+.hero .kicker{display:inline-block;font-size:13px;letter-spacing:2px;font-weight:600;
+  background:rgba(255,255,255,.16);padding:6px 14px;border-radius:999px;margin-bottom:20px}
+.hero h1{font-size:clamp(28px,4.5vw,46px);line-height:1.25;margin:0 0 18px;font-weight:800;letter-spacing:.5px}
+.hero p{font-size:clamp(15px,2vw,18px);opacity:.92;max-width:760px;margin:0 0 26px}
+.badges{display:flex;flex-wrap:wrap;gap:10px}
+.badge{background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.25);
+  padding:6px 13px;border-radius:8px;font-size:13px;backdrop-filter:blur(4px)}
+
+/* ===== Layout ===== */
+.wrap{max-width:1240px;margin:-70px auto 60px;padding:0 24px;position:relative;z-index:2;
+  display:grid;grid-template-columns:270px minmax(0,1fr);gap:28px;align-items:start}
+
+/* ===== TOC ===== */
+aside.toc{position:sticky;top:24px;background:var(--card);border-radius:var(--radius);
+  box-shadow:var(--shadow);padding:22px 18px;max-height:calc(100vh - 48px);overflow-y:auto}
+.toc h3{margin:0 0 14px;font-size:15px;color:var(--primary-d);display:flex;align-items:center;gap:8px}
+.toc h3::before{content:"";width:4px;height:16px;background:var(--primary);border-radius:2px}
+.toc-list,.toc-sub{list-style:none;margin:0;padding:0}
+.toc-sub{padding-left:12px;border-left:1px solid var(--line);margin:2px 0 6px 8px}
+.toc a{display:block;color:var(--ink-soft);text-decoration:none;font-size:13.5px;
+  padding:6px 10px;border-radius:7px;line-height:1.5;transition:.18s}
+.toc a:hover{background:var(--primary-l);color:var(--primary-d)}
+.toc .toc-l2>a{font-weight:600;color:var(--ink)}
+.toc a.active{background:var(--primary);color:#fff}
+.toc-list::-webkit-scrollbar{width:5px}
+.toc-list::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:5px}
+
+/* ===== Article ===== */
+article{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);
+  padding:42px clamp(22px,4vw,56px);min-width:0}
+article h1,article h2,article h3,article h4{color:var(--ink);scroll-margin-top:24px;line-height:1.35}
+article h2{font-size:24px;margin:44px 0 16px;padding:0 0 12px;border-bottom:2px solid var(--line);font-weight:800}
+article h2::before{content:"";display:inline-block;width:8px;height:8px;background:var(--primary);
+  border-radius:2px;margin-right:11px;vertical-align:middle}
+article h3{font-size:19px;margin:28px 0 12px;font-weight:700;color:var(--primary-d)}
+article p{margin:14px 0}
+article strong{color:var(--primary-d);font-weight:700}
+article a{color:var(--primary);text-decoration:none;border-bottom:1px dashed var(--primary)}
+blockquote{margin:18px 0;padding:14px 20px;background:var(--primary-l);
+  border-left:4px solid var(--primary);border-radius:0 10px 10px 0;color:var(--ink-soft)}
+blockquote p{margin:0}
+.callout{margin:20px 0;padding:16px 20px;background:#f0fdf4;border-left:4px solid #16a34a;
+  border-radius:0 10px 10px 0;color:#14532d;font-size:14.5px}
+.callout.warn{background:#fffbeb;border-left-color:#f59e0b;color:#78350f}
+.callout.tip{background:#eef2ff;border-left-color:#6366f1;color:#312e81}
+
+/* 表格 */
+table{width:100%;border-collapse:collapse;margin:20px 0;font-size:14.5px;
+  border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px var(--line)}
+thead th{background:linear-gradient(135deg,#1e40af,#2563eb);color:#fff;
+  text-align:left;padding:12px 14px;font-weight:600;white-space:nowrap}
+tbody td{padding:11px 14px;border-top:1px solid var(--line);vertical-align:top}
+tbody tr:nth-child(even){background:#f8fafc}
+tbody tr:hover{background:var(--primary-l)}
+
+/* 代码块 */
+pre{background:var(--code-bg);color:#e2e8f0;padding:18px 20px;border-radius:12px;
+  overflow-x:auto;font-size:13.5px;line-height:1.7;margin:18px 0;position:relative}
+pre code{font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,"Noto Sans Mono CJK SC",monospace}
+code{background:#f1f5f9;color:#db2777;padding:2px 6px;border-radius:5px;font-size:.9em;
+  font-family:"SFMono-Regular",Consolas,monospace}
+pre code{background:none;color:inherit;padding:0}
+
+/* 有序/无序列表 */
+article ol,article ul{padding-left:24px;margin:14px 0}
+article li{margin:7px 0}
+
+/* 图片 */
+figure.fig{margin:26px 0;text-align:center}
+figure.fig img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:12px;
+  box-shadow:var(--shadow);cursor:zoom-in;transition:transform .2s}
+figure.fig img:hover{transform:translateY(-3px)}
+figure.fig figcaption{font-size:13px;color:var(--muted);margin-top:10px}
+
+/* 回到顶部 */
+#toTop{position:fixed;right:26px;bottom:26px;width:46px;height:46px;border:none;
+  border-radius:50%;background:var(--primary);color:#fff;font-size:20px;cursor:pointer;
+  box-shadow:0 8px 20px rgba(37,99,235,.4);opacity:0;pointer-events:none;transition:.3s;z-index:50}
+#toTop.show{opacity:1;pointer-events:auto}
+#toTop:hover{background:var(--primary-d);transform:translateY(-3px)}
+
+/* Lightbox */
+#lightbox{position:fixed;inset:0;background:rgba(15,23,42,.9);display:none;
+  align-items:center;justify-content:center;z-index:100;padding:30px;cursor:zoom-out}
+#lightbox.show{display:flex}
+#lightbox img{max-width:96vw;max-height:92vh;border-radius:10px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+
+footer{text-align:center;color:var(--muted);font-size:13px;padding:30px 20px 50px}
+.pager{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:36px;padding-top:22px;border-top:1px solid var(--line)}
+.pager a{color:var(--primary);text-decoration:none;font-size:14px}
+
+@media(max-width:960px){
+  .wrap{grid-template-columns:1fr;margin-top:-50px}
+  aside.toc{position:static;max-height:none}
+  .toc-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px}
+  article{padding:28px 20px}
+  .hero{padding-bottom:90px}
+}
+
+/* 流程图 */
+.flow{margin:22px 0;display:flex;flex-direction:column;gap:6px}
+.node{border:1px solid #c7d2fe;background:#eef2ff;border-radius:11px;padding:12px 16px;font-size:14px;line-height:1.7}
+.node b{display:block;color:#1e40af}
+.node.cyan{background:#ecfeff;border-color:#a5f3fc}
+.node.green{background:#ecfdf5;border-color:#a7f3d0}
+.node.violet{background:#f5f3ff;border-color:#ddd6fe}
+.node.rose{background:#fff1f2;border-color:#fecdd3}
+.node.amber{background:#fffbeb;border-color:#fde68a}
+.arrow{text-align:center;color:var(--muted);font-size:13px;line-height:1.4}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<div class="topbar"><div class="topbar-inner">
+  <a class="brand" href="/">小胖鱼@Think</a><span>·</span>
+  <a href="/scheduler/">调度器系列</a>
+  <span style="margin-left:auto"><a href="/">博客首页</a></span>
+</div></div>
+
+<header class="hero"><div class="hero-inner">
+  <span class="kicker">END-TO-END SCHEDULING FLOW</span>
+  <h1>KAI Scheduler 完整调度流程图<br>从 Job 提交到 Pod 绑定</h1>
+  <p>8 个阶段串起 admission、podgrouper、Cache 快照、Session、五大 Action、Statement 事务、BindRequest 与 binder，每一步标出对应的代码位置。</p>
+  <div class="badges">
+    <span class="badge">📘 8 章正文</span>
+    <span class="badge">⏱️ 约 15 分钟</span>
+    <span class="badge">🎯 源码基线 bd46a3e1</span>
+  </div>
+</div></header>
+
+<div class="wrap">
+<aside class="toc">
+  <h3>目录导航</h3>
+  <ul class="toc-list">
+    <li class="toc-l2"><a href="#overview">端到端全景图</a></li>
+    <li class="toc-l2"><a href="#swim">组件泳道</a></li>
+    <li class="toc-l2"><a href="#s1">1. 提交与改写</a></li>
+    <li class="toc-l2"><a href="#s2">2. 成组：podgrouper</a></li>
+    <li class="toc-l2"><a href="#s3">3. 快照</a></li>
+    <li class="toc-l2"><a href="#s4">4. 打开 Session</a></li>
+    <li class="toc-l2"><a href="#s5">5. 执行 Action</a></li>
+    <li class="toc-l2"><a href="#s6">6. Statement 提交</a></li>
+    <li class="toc-l2"><a href="#s7">7. 绑定</a></li>
+    <li class="toc-l2"><a href="#s8">8. 运行与收敛</a></li>
+  </ul>
+</aside>
+
+<article>
+<h2 id="overview">端到端全景图</h2>
+<p>以一个 4 副本的训练任务为例，自上而下就是它从提交到运行走过的路。</p>
+<div class="flow">
+<div class="node"><b>① 提交与改写 · 用户 / admission</b>创建工作负载，webhook 改写并校验</div>
+<div class="arrow">▼</div>
+<div class="node cyan"><b>② 成组 · podgrouper</b>找顶层 owner，生成 PodGroup，给 Pod 打归属标记</div>
+<div class="arrow">▼</div>
+<div class="node green"><b>③ 快照 · Cache</b>informer 数据冻结为 ClusterInfo</div>
+<div class="arrow">▼</div>
+<div class="node violet"><b>④ 开 Session · 插件</b>按 tiers 注册排序、过滤、打分、配额回调</div>
+<div class="arrow">▼</div>
+<div class="node rose"><b>⑤ 执行 Action</b>
+<div class="cols">
+<div class="node">allocate</div><div class="node">consolidation</div><div class="node">reclaim</div><div class="node">preempt</div><div class="node">stalegangeviction</div>
+</div></div>
+<div class="arrow">▼</div>
+<div class="node amber"><b>⑥ Statement 提交或丢弃</b>够 gang 下限才 Commit</div>
+<div class="arrow">▼ BindRequest</div>
+<div class="node cyan"><b>⑦ 绑定 · binder</b>GPU 预留、卷、DRA、pods/binding</div>
+<div class="arrow">▼</div>
+<div class="node green"><b>⑧ 运行与收敛</b>kubelet 启动容器；状态回流进下一周期</div>
+</div>
+
+<h2 id="swim">组件泳道</h2>
+<div class="scroll"><table>
+<thead><tr><th>阶段</th><th>admission / podgrouper</th><th>scheduler</th><th>binder</th><th>API 对象</th></tr></thead>
+<tbody>
+<tr><td>①</td><td>改写、校验</td><td></td><td></td><td>Job、Pod</td></tr>
+<tr><td>②</td><td>生成 PodGroup</td><td></td><td></td><td>PodGroup</td></tr>
+<tr><td>③④</td><td></td><td>Snapshot、OpenSession</td><td></td><td></td></tr>
+<tr><td>⑤⑥</td><td></td><td>决策、Commit</td><td></td><td>BindRequest、驱逐</td></tr>
+<tr><td>⑦</td><td></td><td>把 BindRequest 视为预期结果</td><td>绑定或回滚</td><td>Pod.spec.nodeName</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="s1">1. 提交与改写</h2>
+<p>webhook 入口在 <code>pkg/admission/webhook/v1alpha2/podhooks</code>，按功能处理 GPU 共享、显存隔离、设备访问等。队列层级另有 <code>queuehooks</code> 校验。</p>
+<p>用户侧只需两处：标签 <code>kai.scheduler/queue</code> 与 <code>spec.schedulerName: kai-scheduler</code>。</p>
+
+<h2 id="s2">2. 成组：podgrouper</h2>
+<pre><code>PodReconciler.Reconcile            pkg/podgrouper/pod_controller.go
+├─ schedulerName 不匹配 / skip-podgrouper → 忽略
+├─ GetPodOwners              找顶层 owner
+├─ GetPGMetadata             按类型选插件：minMember、队列、优先级
+├─ ApplyToCluster            创建或更新 PodGroup
+└─ assignPodToGroupAndSubGroup</code></pre>
+
+<h2 id="s3">3. 快照</h2>
+<p><code>cache.Snapshot()</code> 把节点、Pod、队列、PodGroup、BindRequest 等整理成 <code>ClusterInfo</code>。本周期所有决策基于同一份数据，过程中的变化留到下个周期。</p>
+
+<h2 id="s4">4. 打开 Session</h2>
+<pre><code>OpenSession
+├─ openSession        快照、打分 goroutine 池
+└─ for tier in config.Tiers
+     for plugin in tier.Plugins
+       plugin.OnSessionOpen(ssn)   注册回调</code></pre>
+<p>关闭时按<strong>相反顺序</strong>执行 <code>OnSessionClose</code>，因为后开的插件可能依赖先开插件持有的状态。</p>
+
+<h2 id="s5">5. 执行 Action</h2>
+<h3>5.1 allocate</h3>
+<pre><code>按“队列序 → 任务组序”弹出 job
+  stmt := ssn.Statement()
+  AllocateJob：队列容量 → 节点组 → 逐任务打分与放置
+  成功 Commit，仍有剩余任务则放回队列；失败 Discard</code></pre>
+<h3>5.2 reclaim（preempt 结构类似）</h3>
+<pre><code>取 pending 任务组
+├─ CanReclaimResources？       否 → 跳过
+├─ 比已失败的任务更难放？        是 → 跳过（启用调度签名时）
+├─ 生成受害者队列
+└─ JobSolver：模拟驱逐 + 分配 + 校验
+     成功 → Commit；预算耗尽 → 结束本 action</code></pre>
+<h3>5.3 consolidation 与 stalegangeviction</h3>
+<p>consolidation 只在所有被挪动的任务都能重新安置时提交。stalegangeviction 记录任务组跌破下限的时刻，超过宽限期（默认 60s，负值表示永不）才驱逐。</p>
+
+<h2 id="s6">6. Statement 提交</h2>
+<table>
+<thead><tr><th>操作</th><th>Commit 时做什么</th></tr></thead>
+<tbody>
+<tr><td>Allocate</td><td>创建 BindRequest</td></tr>
+<tr><td>Pipeline</td><td>记录状态，不绑定，等资源释放</td></tr>
+<tr><td>Evict</td><td>执行驱逐；失败则回滚该项并记录错误</td></tr>
+</tbody>
+</table>
+
+<h2 id="s7">7. 绑定</h2>
+<pre><code>BindRequestReconciler.Reconcile → Binder.Bind
+├─ 同步节点 GPU 预留
+├─ 共享卡：reserveGPUs
+├─ plugins.PreBind
+├─ 写入绑定信息
+├─ pods/binding（报错则直接读 API Server 确认）
+└─ plugins.PostBind        任一步失败 → Rollback</code></pre>
+
+<h2 id="s8">8. 运行与收敛</h2>
+<p>任务结束后资源在下一次快照中归还。队列与 PodGroup 状态分别由 queuecontroller、podgroupcontroller 维护。调度是<strong>持续收敛</strong>的过程：这一轮放不下的，下一轮重新评估。</p>
+<div class="callout tip">动手对照：<code>kubectl get pods,podgroups,bindrequests -w</code>，并把 scheduler 日志级别调高，按 session ID 追一个周期。</div>
+
+<div class="pager">
+  <a href="/scheduler/">← 返回调度器系列目录</a> <a href="kai-scheduler.html">上一篇：KAI Scheduler 深度指南</a> <a href="kai-vs-volcano-kueue.html">下一篇：KAI Scheduler vs Volcano vs Kueue →</a>
+</div>
+</article>
+</div>
+
+<button id="toTop" title="回到顶部">↑</button>
+<div id="lightbox"></div>
+<footer>© KAI Scheduler 完整调度流程图 · 基于 KAI-Scheduler 源码与仓库文档整理 · 小胖鱼@Think · 调度器系列</footer>
+<script>
+var lbImg=document.createElement('img');
+lbImg.alt='preview';
+document.getElementById('lightbox').appendChild(lbImg);
+document.querySelectorAll('figure.fig img').forEach(function(img){
+  img.addEventListener('click',function(){
+    lbImg.src=this.src;
+    document.getElementById('lightbox').classList.add('show');
+  });
+});
+document.getElementById('lightbox').addEventListener('click',function(){this.classList.remove('show');});
+var toTop=document.getElementById('toTop');
+window.addEventListener('scroll',function(){toTop.classList.toggle('show',window.scrollY>400);});
+toTop.addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'});});
+// TOC active highlighting
+var links=document.querySelectorAll('.toc a');
+var sections=[];
+links.forEach(function(a){var el=document.querySelector(a.getAttribute('href')); if(el) sections.push({a:a,el:el});});
+window.addEventListener('scroll',function(){
+  var y=window.scrollY+120, cur=null;
+  sections.forEach(function(s){if(s.el.offsetTop<=y) cur=s.a;});
+  links.forEach(function(a){a.classList.remove('active');});
+  if(cur) cur.classList.add('active');
+});
+</script>
+</body>
+</html>

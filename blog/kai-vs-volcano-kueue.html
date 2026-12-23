@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="description" content="同样解决 gang、队列与公平，三者切入的层次不同。本文在本系列 Kueue / Volcano 两篇的基础上，把 KAI 放进同一坐标系。">
+<title>KAI Scheduler vs Volcano vs Kueue：三种批处理调度路线对比｜小胖鱼@Think</title>
+<style>
+:root{
+  --primary:#2563eb; --primary-d:#1e40af; --primary-l:#dbeafe;
+  --ink:#1e293b; --ink-soft:#475569; --muted:#94a3b8;
+  --bg:#f1f5f9; --card:#ffffff; --line:#e2e8f0;
+  --accent:#0ea5e9; --shadow:0 10px 30px rgba(15,23,42,.08);
+  --code-bg:#0f172a; --radius:14px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",sans-serif;
+  line-height:1.85;font-size:16px;-webkit-font-smoothing:antialiased}
+
+/* ===== Top bar ===== */
+.topbar{background:#0f172a;color:#e2e8f0;font-size:14px}
+.topbar-inner{max-width:1240px;margin:0 auto;padding:12px 24px;display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.topbar a{color:#93c5fd;text-decoration:none}
+.topbar a:hover{color:#fff;text-decoration:underline}
+.topbar .brand{font-weight:700;color:#fff}
+
+/* ===== Hero ===== */
+.hero{background:linear-gradient(135deg,#1e3a8a 0%,#2563eb 55%,#0ea5e9 100%);
+  color:#fff;padding:64px 24px 120px;position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;inset:0;
+  background:radial-gradient(circle at 85% 20%,rgba(255,255,255,.18),transparent 45%),
+             radial-gradient(circle at 15% 80%,rgba(255,255,255,.12),transparent 40%)}
+.hero-inner{max-width:960px;margin:0 auto;position:relative;z-index:1}
+.hero .kicker{display:inline-block;font-size:13px;letter-spacing:2px;font-weight:600;
+  background:rgba(255,255,255,.16);padding:6px 14px;border-radius:999px;margin-bottom:20px}
+.hero h1{font-size:clamp(28px,4.5vw,46px);line-height:1.25;margin:0 0 18px;font-weight:800;letter-spacing:.5px}
+.hero p{font-size:clamp(15px,2vw,18px);opacity:.92;max-width:760px;margin:0 0 26px}
+.badges{display:flex;flex-wrap:wrap;gap:10px}
+.badge{background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.25);
+  padding:6px 13px;border-radius:8px;font-size:13px;backdrop-filter:blur(4px)}
+
+/* ===== Layout ===== */
+.wrap{max-width:1240px;margin:-70px auto 60px;padding:0 24px;position:relative;z-index:2;
+  display:grid;grid-template-columns:270px minmax(0,1fr);gap:28px;align-items:start}
+
+/* ===== TOC ===== */
+aside.toc{position:sticky;top:24px;background:var(--card);border-radius:var(--radius);
+  box-shadow:var(--shadow);padding:22px 18px;max-height:calc(100vh - 48px);overflow-y:auto}
+.toc h3{margin:0 0 14px;font-size:15px;color:var(--primary-d);display:flex;align-items:center;gap:8px}
+.toc h3::before{content:"";width:4px;height:16px;background:var(--primary);border-radius:2px}
+.toc-list,.toc-sub{list-style:none;margin:0;padding:0}
+.toc-sub{padding-left:12px;border-left:1px solid var(--line);margin:2px 0 6px 8px}
+.toc a{display:block;color:var(--ink-soft);text-decoration:none;font-size:13.5px;
+  padding:6px 10px;border-radius:7px;line-height:1.5;transition:.18s}
+.toc a:hover{background:var(--primary-l);color:var(--primary-d)}
+.toc .toc-l2>a{font-weight:600;color:var(--ink)}
+.toc a.active{background:var(--primary);color:#fff}
+.toc-list::-webkit-scrollbar{width:5px}
+.toc-list::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:5px}
+
+/* ===== Article ===== */
+article{background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);
+  padding:42px clamp(22px,4vw,56px);min-width:0}
+article h1,article h2,article h3,article h4{color:var(--ink);scroll-margin-top:24px;line-height:1.35}
+article h2{font-size:24px;margin:44px 0 16px;padding:0 0 12px;border-bottom:2px solid var(--line);font-weight:800}
+article h2::before{content:"";display:inline-block;width:8px;height:8px;background:var(--primary);
+  border-radius:2px;margin-right:11px;vertical-align:middle}
+article h3{font-size:19px;margin:28px 0 12px;font-weight:700;color:var(--primary-d)}
+article p{margin:14px 0}
+article strong{color:var(--primary-d);font-weight:700}
+article a{color:var(--primary);text-decoration:none;border-bottom:1px dashed var(--primary)}
+blockquote{margin:18px 0;padding:14px 20px;background:var(--primary-l);
+  border-left:4px solid var(--primary);border-radius:0 10px 10px 0;color:var(--ink-soft)}
+blockquote p{margin:0}
+.callout{margin:20px 0;padding:16px 20px;background:#f0fdf4;border-left:4px solid #16a34a;
+  border-radius:0 10px 10px 0;color:#14532d;font-size:14.5px}
+.callout.warn{background:#fffbeb;border-left-color:#f59e0b;color:#78350f}
+.callout.tip{background:#eef2ff;border-left-color:#6366f1;color:#312e81}
+
+/* 表格 */
+table{width:100%;border-collapse:collapse;margin:20px 0;font-size:14.5px;
+  border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px var(--line)}
+thead th{background:linear-gradient(135deg,#1e40af,#2563eb);color:#fff;
+  text-align:left;padding:12px 14px;font-weight:600;white-space:nowrap}
+tbody td{padding:11px 14px;border-top:1px solid var(--line);vertical-align:top}
+tbody tr:nth-child(even){background:#f8fafc}
+tbody tr:hover{background:var(--primary-l)}
+
+/* 代码块 */
+pre{background:var(--code-bg);color:#e2e8f0;padding:18px 20px;border-radius:12px;
+  overflow-x:auto;font-size:13.5px;line-height:1.7;margin:18px 0;position:relative}
+pre code{font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,"Noto Sans Mono CJK SC",monospace}
+code{background:#f1f5f9;color:#db2777;padding:2px 6px;border-radius:5px;font-size:.9em;
+  font-family:"SFMono-Regular",Consolas,monospace}
+pre code{background:none;color:inherit;padding:0}
+
+/* 有序/无序列表 */
+article ol,article ul{padding-left:24px;margin:14px 0}
+article li{margin:7px 0}
+
+/* 图片 */
+figure.fig{margin:26px 0;text-align:center}
+figure.fig img{max-width:100%;height:auto;border:1px solid var(--line);border-radius:12px;
+  box-shadow:var(--shadow);cursor:zoom-in;transition:transform .2s}
+figure.fig img:hover{transform:translateY(-3px)}
+figure.fig figcaption{font-size:13px;color:var(--muted);margin-top:10px}
+
+/* 回到顶部 */
+#toTop{position:fixed;right:26px;bottom:26px;width:46px;height:46px;border:none;
+  border-radius:50%;background:var(--primary);color:#fff;font-size:20px;cursor:pointer;
+  box-shadow:0 8px 20px rgba(37,99,235,.4);opacity:0;pointer-events:none;transition:.3s;z-index:50}
+#toTop.show{opacity:1;pointer-events:auto}
+#toTop:hover{background:var(--primary-d);transform:translateY(-3px)}
+
+/* Lightbox */
+#lightbox{position:fixed;inset:0;background:rgba(15,23,42,.9);display:none;
+  align-items:center;justify-content:center;z-index:100;padding:30px;cursor:zoom-out}
+#lightbox.show{display:flex}
+#lightbox img{max-width:96vw;max-height:92vh;border-radius:10px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+
+footer{text-align:center;color:var(--muted);font-size:13px;padding:30px 20px 50px}
+.pager{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:36px;padding-top:22px;border-top:1px solid var(--line)}
+.pager a{color:var(--primary);text-decoration:none;font-size:14px}
+
+@media(max-width:960px){
+  .wrap{grid-template-columns:1fr;margin-top:-50px}
+  aside.toc{position:static;max-height:none}
+  .toc-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:2px}
+  article{padding:28px 20px}
+  .hero{padding-bottom:90px}
+}
+
+/* 流程图 */
+.flow{margin:22px 0;display:flex;flex-direction:column;gap:6px}
+.node{border:1px solid #c7d2fe;background:#eef2ff;border-radius:11px;padding:12px 16px;font-size:14px;line-height:1.7}
+.node b{display:block;color:#1e40af}
+.node.cyan{background:#ecfeff;border-color:#a5f3fc}
+.node.green{background:#ecfdf5;border-color:#a7f3d0}
+.node.violet{background:#f5f3ff;border-color:#ddd6fe}
+.node.rose{background:#fff1f2;border-color:#fecdd3}
+.node.amber{background:#fffbeb;border-color:#fde68a}
+.arrow{text-align:center;color:var(--muted);font-size:13px;line-height:1.4}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<div class="topbar"><div class="topbar-inner">
+  <a class="brand" href="/">小胖鱼@Think</a><span>·</span>
+  <a href="/scheduler/">调度器系列</a>
+  <span style="margin-left:auto"><a href="/">博客首页</a></span>
+</div></div>
+
+<header class="hero"><div class="hero-inner">
+  <span class="kicker">COMPARISON · BATCH & AI SCHEDULING</span>
+  <h1>KAI vs Volcano vs Kueue<br>三种批处理调度路线对比</h1>
+  <p>同样解决 gang、队列与公平，三者切入的层次不同。本文在本系列 Kueue / Volcano 两篇的基础上，把 KAI 放进同一坐标系。</p>
+  <div class="badges">
+    <span class="badge">📘 6 章正文</span>
+    <span class="badge">⏱️ 约 15 分钟</span>
+    <span class="badge">🎯 源码基线 bd46a3e1</span>
+  </div>
+</div></header>
+
+<div class="wrap">
+<aside class="toc">
+  <h3>目录导航</h3>
+  <ul class="toc-list">
+    <li class="toc-l2"><a href="#abstract">摘要：一句话结论</a></li>
+    <li class="toc-l2"><a href="#c1">1. 本质差异：切入层次</a></li>
+    <li class="toc-l2"><a href="#c2">2. 架构对比</a></li>
+    <li class="toc-l2"><a href="#c3">3. Gang 语义差异</a></li>
+    <li class="toc-l2"><a href="#c4">4. 队列与抢占模型</a></li>
+    <li class="toc-l2"><a href="#c5">5. 选型建议</a></li>
+    <li class="toc-l2"><a href="#c6">6. 常见误区</a></li>
+    <li class="toc-l2"><a href="#meta">元信息</a></li>
+  </ul>
+</aside>
+
+<article>
+<h2 id="abstract">摘要：一句话结论</h2>
+<blockquote><p><strong>Kueue 管“能不能进场”，Volcano 和 KAI 管“怎么排、放哪”。</strong>Volcano 面向通用批处理，KAI 把重心放在 GPU 集群的公平与利用率上。</p></blockquote>
+<div class="callout">说明：KAI 部分对照源码整理；Kueue 与 Volcano 部分沿用本系列 <a href="kueue.html">Kueue 指南</a>、<a href="volcano.html">Volcano 详解</a>、<a href="kueue-vs-volcano.html">两者对比</a>的结论，本文未重新核实。</div>
+
+<h2 id="c1">1. 本质差异：切入层次</h2>
+<table>
+<thead><tr><th></th><th>Kueue</th><th>Volcano</th><th>KAI</th></tr></thead>
+<tbody>
+<tr><td>定位</td><td>准入与配额控制面</td><td>批处理调度引擎</td><td>GPU / AI 调度器</td></tr>
+<tr><td>是否替换调度器</td><td>否</td><td>是（volcano-scheduler）</td><td>是（kai-scheduler）</td></tr>
+<tr><td>决策单位</td><td>Workload</td><td>Job / PodGroup</td><td>PodGroup（可含层级 SubGroup）</td></tr>
+<tr><td>结果</td><td>解除 suspend</td><td>绑定节点</td><td>BindRequest，由 binder 绑定</td></tr>
+</tbody>
+</table>
+
+<h2 id="c2">2. 架构对比</h2>
+<p>KAI 与 Volcano 同源于 kube-batch 的 Session + Action + Plugin 模型。阅读过 Volcano 源码的话，KAI 的骨架会很熟悉，差异主要在下面几处：</p>
+<table>
+<thead><tr><th></th><th>Volcano</th><th>KAI</th></tr></thead>
+<tbody>
+<tr><td>绑定</td><td>调度器异步写回</td><td>独立 binder 组件 + BindRequest CRD</td></tr>
+<tr><td>成组</td><td>VCJob / PodGroup</td><td>podgrouper 为原生与第三方负载自动生成</td></tr>
+<tr><td>队列公平</td><td>proportion / capacity / DRF</td><td>proportion：保底 + 按优先级和权重分超额，支持多级</td></tr>
+<tr><td>驱逐决策</td><td>preempt / reclaim Action</td><td>preempt / reclaim / consolidation，基于场景模拟</td></tr>
+<tr><td>gang 破坏后</td><td>取决于插件与作业策略</td><td>独立的 stalegangeviction Action + 宽限期</td></tr>
+</tbody>
+</table>
+
+<h2 id="c3">3. Gang 语义差异</h2>
+<table>
+<thead><tr><th>系统</th><th>层级</th><th>做法</th></tr></thead>
+<tbody>
+<tr><td>Kueue</td><td>准入层</td><td>整个 Workload 一起放行，可配 waitForPodsReady 兜底</td></tr>
+<tr><td>Volcano</td><td>调度层</td><td>PodGroup 的 minMember，未满足时占位预留</td></tr>
+<tr><td>KAI</td><td>调度层</td><td>Statement 内试放，不满足整笔 Discard；支持 minSubGroup 层级 gang</td></tr>
+</tbody>
+</table>
+
+<h2 id="c4">4. 队列与抢占模型</h2>
+<table>
+<thead><tr><th></th><th>Kueue</th><th>KAI</th></tr></thead>
+<tbody>
+<tr><td>队列对象</td><td>LocalQueue → ClusterQueue → Cohort</td><td>单一 Queue CRD，用 parentQueue 成树</td></tr>
+<tr><td>保底 / 上限</td><td>nominalQuota / borrowingLimit / lendingLimit</td><td>quota / limit / overQuotaWeight</td></tr>
+<tr><td>资源风味</td><td>ResourceFlavor</td><td>无对应对象；按节点约束与分片区分</td></tr>
+<tr><td>抢占默认</td><td>三个开关默认 Never</td><td>默认启用 reclaim 与 preempt，优先级 ≥100 的任务不可抢占</td></tr>
+</tbody>
+</table>
+<div class="callout warn"><strong>迁移时注意</strong>：KAI 的 <code>limit</code> 不填等于 0，与“不填即不限”的直觉相反。</div>
+
+<h2 id="c5">5. 选型建议</h2>
+<table>
+<thead><tr><th>你的主要诉求</th><th>倾向</th></tr></thead>
+<tbody>
+<tr><td>不想换调度器，只要配额、排队、公平</td><td>Kueue</td></tr>
+<tr><td>多种批处理框架（Spark、Flink、MPI 等）统一调度</td><td>Volcano</td></tr>
+<tr><td>GPU 集群，多团队借用与回收，分数卡，拓扑感知</td><td>KAI</td></tr>
+</tbody>
+</table>
+
+<h2 id="c6">6. 常见误区</h2>
+<ul>
+<li><strong>“装了 KAI 就接管所有 Pod”</strong>：只处理 <code>schedulerName</code> 匹配的 Pod，可与默认调度器并存。</li>
+<li><strong>“分数 GPU 自带显存隔离”</strong>：默认模式 <code>NonMemoryEnforced</code> 不隔离。</li>
+<li><strong>“高优先级队列能抢任何人”</strong>：默认只能回收别人的超额部分。</li>
+<li><strong>“多个调度器可以随意混管同一批节点”</strong>：各调度器各自记账，建议按节点池划分。</li>
+</ul>
+
+<h2 id="meta">元信息</h2>
+<table>
+<tbody>
+<tr><td>目标读者</td><td>正在做批处理 / AI 调度选型的平台工程师</td></tr>
+<tr><td>源码基线</td><td><code>KAI-Scheduler@bd46a3e1</code></td></tr>
+<tr><td>姊妹篇</td><td><a href="kai-scheduler.html">KAI 深度指南</a> · <a href="kai-scheduling-flow.html">KAI 调度流程图</a></td></tr>
+</tbody>
+</table>
+
+<div class="pager">
+  <a href="/scheduler/">← 返回调度器系列目录</a> <a href="kai-scheduling-flow.html">上一篇：KAI Scheduler 完整调度流程图</a>
+</div>
+</article>
+</div>
+
+<button id="toTop" title="回到顶部">↑</button>
+<div id="lightbox"></div>
+<footer>© KAI Scheduler vs Volcano vs Kueue · 基于 KAI-Scheduler 源码与仓库文档整理 · 小胖鱼@Think · 调度器系列</footer>
+<script>
+var lbImg=document.createElement('img');
+lbImg.alt='preview';
+document.getElementById('lightbox').appendChild(lbImg);
+document.querySelectorAll('figure.fig img').forEach(function(img){
+  img.addEventListener('click',function(){
+    lbImg.src=this.src;
+    document.getElementById('lightbox').classList.add('show');
+  });
+});
+document.getElementById('lightbox').addEventListener('click',function(){this.classList.remove('show');});
+var toTop=document.getElementById('toTop');
+window.addEventListener('scroll',function(){toTop.classList.toggle('show',window.scrollY>400);});
+toTop.addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'});});
+// TOC active highlighting
+var links=document.querySelectorAll('.toc a');
+var sections=[];
+links.forEach(function(a){var el=document.querySelector(a.getAttribute('href')); if(el) sections.push({a:a,el:el});});
+window.addEventListener('scroll',function(){
+  var y=window.scrollY+120, cur=null;
+  sections.forEach(function(s){if(s.el.offsetTop<=y) cur=s.a;});
+  links.forEach(function(a){a.classList.remove('active');});
+  if(cur) cur.classList.add('active');
+});
+</script>
+</body>
+</html>
